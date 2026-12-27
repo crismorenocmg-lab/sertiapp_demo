@@ -1,0 +1,27 @@
+services:
+  demo:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: sertiapp-demo
+    restart: unless-stopped
+    ports:
+      - "5174:80"
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+  tunnel:
+    image: ngrok/ngrok:latest
+    container_name: sertiapp-demo-ngrok
+    restart: unless-stopped
+    env_file:
+      - .env
+    command: ["http", "demo:80", "--url=${NGROK_DOMAIN}"]
+    depends_on:
+      - demo
+    deploy:
+      resources:
+        limits:
+          memory: 96M
