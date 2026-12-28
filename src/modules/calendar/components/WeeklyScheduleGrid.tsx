@@ -6,12 +6,19 @@ import type {
   OverlapSeverity,
 } from '../calendar.types';
 
+interface DayTaskBadgeInfo {
+  total: number;
+  overdue: number;
+}
+
 interface WeeklyScheduleGridProps {
   days: Date[];
   activities: CalendarActivityItem[];
   overlaps: ActivityOverlapAlert[];
   isOpsLeader: boolean;
   filteredBySingleTechnician: boolean;
+  taskCountByDay?: Record<string, DayTaskBadgeInfo>;
+  onOpenTasks?: () => void;
   onSelectActivity: (activity: CalendarActivityItem) => void;
   onClickSlot?: (day: Date, hour: number) => void;
 }
@@ -104,6 +111,8 @@ export function WeeklyScheduleGrid({
   overlaps,
   isOpsLeader,
   filteredBySingleTechnician,
+  taskCountByDay,
+  onOpenTasks,
   onSelectActivity,
   onClickSlot,
 }: WeeklyScheduleGridProps) {
@@ -177,6 +186,7 @@ export function WeeklyScheduleGrid({
               const key = toDayKey(day);
               const isToday = key === todayKey;
               const count = (activitiesByDay.get(key) ?? []).length;
+              const taskBadge = taskCountByDay?.[key];
               return (
                 <div
                   key={key}
@@ -202,6 +212,25 @@ export function WeeklyScheduleGrid({
                       </span>
                     )}
                   </div>
+                  {taskBadge && taskBadge.total > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenTasks?.()}
+                      title={
+                        taskBadge.overdue > 0
+                          ? `${taskBadge.total} tarea(s) (${taskBadge.overdue} retrasada(s))`
+                          : `${taskBadge.total} tarea(s) pendiente(s)`
+                      }
+                      className="mt-1 inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full font-semibold hover:opacity-80"
+                      style={
+                        taskBadge.overdue > 0
+                          ? { background: 'rgba(220, 38, 38, 0.14)', color: '#dc2626' }
+                          : { background: 'rgba(56, 189, 248, 0.14)', color: 'var(--blue)' }
+                      }
+                    >
+                      ✓ {taskBadge.total} {taskBadge.total === 1 ? 'tarea' : 'tareas'}
+                    </button>
+                  )}
                 </div>
               );
             })}

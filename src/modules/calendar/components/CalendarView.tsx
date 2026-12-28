@@ -19,6 +19,7 @@ import {
 import { ApiError } from '../../../core/api/http-client';
 import type { SessionUser } from '../../../core/storage/offline-session';
 import { useToast } from '../../../core/ui/toast.context';
+import { tasksApi } from '../../tasks/tasks.service';
 import { calendarApi } from '../calendar.service';
 import {
   SHORT_EXCEPTION_MAX_MINUTES,
@@ -41,6 +42,7 @@ interface CalendarViewProps {
   user: SessionUser;
   isOnline: boolean;
   onCreateReport?: (activityId: string) => void;
+  onNavigateToTasks?: () => void;
 }
 
 type ViewMode = 'month' | 'week';
@@ -295,7 +297,12 @@ function SuggestedEquipmentEditor({
   );
 }
 
-export function CalendarView({ user, isOnline, onCreateReport }: CalendarViewProps) {
+export function CalendarView({
+  user,
+  isOnline,
+  onCreateReport,
+  onNavigateToTasks,
+}: CalendarViewProps) {
   const { showToast } = useToast();
   const isOpsLeader = user.role === 'ADMIN' || user.role === 'LIDER_OPERATIVO';
   const isTechnician = user.role === 'TECNICO';
@@ -315,6 +322,9 @@ export function CalendarView({ user, isOnline, onCreateReport }: CalendarViewPro
   const [technicians, setTechnicians] = useState<CalendarTechnicianOption[]>([]);
   const [tempTechnicians, setTempTechnicians] = useState<TemporaryTechnicianItem[]>([]);
   const [companySuggestions, setCompanySuggestions] = useState<string[]>(['SERTIC']);
+  const [taskCountByDay, setTaskCountByDay] = useState<
+    Record<string, { total: number; overdue: number }>
+  >({});
 
   // Filtro unificado: "" | "unassigned" | "user:<id>" | "temp:<id>"
   const [assigneeFilter, setAssigneeFilter] = useState('');
@@ -422,6 +432,21 @@ export function CalendarView({ user, isOnline, onCreateReport }: CalendarViewPro
       if (isOpsLeader) {
         const tempRes = await calendarApi.listTemporaryTechnicians(true);
         setTempTechnicians(tempRes.technicians);
+      }
+
+      if (user.role !== 'CLIENTE') {
+        const tasksRes = await tasksApi.listTasks().catch(() => null);
+        if (tasksRes) {
+          const map: Record<string, { total: number; overdue: number }> = {};
+          for (const t of tasksRes.tasks) {
+            if (t.status !== 'PENDIENTE' && t.status !== 'EN_PROGRESO') continue;
+            const entry = map[t.effectiveDateKey] ?? { total: 0, overdue: 0 };
+            entry.total += 1;
+            if (t.isOverdue) entry.overdue += 1;
+            map[t.effectiveDateKey] = entry;
+          }
+          setTaskCountByDay(map);
+        }
       }
     } catch {
       // No bloquear vista si falla una referencia
@@ -1121,6 +1146,8 @@ export function CalendarView({ user, isOnline, onCreateReport }: CalendarViewPro
             overlaps={overlaps}
             isOpsLeader={isOpsLeader}
             filteredBySingleTechnician={filteredBySingleTechnician}
+            taskCountByDay={taskCountByDay}
+            onOpenTasks={onNavigateToTasks}
             onSelectActivity={openDetailModal}
             onClickSlot={isOpsLeader && isOnline ? (day, hour) => openCreateModal(day, hour) : undefined}
           />

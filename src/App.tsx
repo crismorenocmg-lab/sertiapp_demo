@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   Calendar,
+  CheckSquare,
   ClipboardList,
   FileText,
   ListChecks,
@@ -17,6 +18,7 @@ import { CalendarView } from './modules/calendar';
 import { EquipmentView } from './modules/equipment';
 import { RequestsView } from './modules/requests';
 import { ServiceReportsView } from './modules/service-reports';
+import { TasksView } from './modules/tasks';
 import { RackMapWorkspace, ToolsHubView, type ActiveToolId } from './modules/tools';
 import {
   AuthProvider,
@@ -26,7 +28,7 @@ import {
   useAuth,
 } from './modules/users-roles';
 
-type WorkspaceTab = 'pend' | 'cal' | 'eq' | 'acta' | 'req' | 'tools' | 'users';
+type WorkspaceTab = 'pend' | 'tasks' | 'cal' | 'eq' | 'acta' | 'req' | 'tools' | 'users';
 
 function RoleWorkspace({
   user,
@@ -75,6 +77,11 @@ function RoleWorkspace({
         id: 'pend',
         label: 'Pendientes',
         icon: <ListChecks className="w-[22px] h-[22px]" strokeWidth={1.8} />,
+      },
+      {
+        id: 'tasks',
+        label: 'Tareas',
+        icon: <CheckSquare className="w-[22px] h-[22px]" strokeWidth={1.8} />,
       },
       {
         id: 'cal',
@@ -165,11 +172,16 @@ function RoleWorkspace({
         />
       )}
 
+      {activeTab === 'tasks' && canUseOpsTools && (
+        <TasksView user={user} isOnline={isOnline} />
+      )}
+
       {activeTab === 'cal' && (
         <CalendarView
           user={user}
           isOnline={isOnline}
           onCreateReport={user.role !== 'CLIENTE' ? handleCreateReport : undefined}
+          onNavigateToTasks={canUseOpsTools ? () => setActiveTab('tasks') : undefined}
         />
       )}
 

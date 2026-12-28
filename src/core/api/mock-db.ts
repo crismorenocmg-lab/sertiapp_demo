@@ -10,6 +10,7 @@ import type {
   ActType,
   EmailDeliveryStatus,
 } from '../../modules/service-reports/service-reports.types';
+import type { TaskStatus } from '../../modules/tasks/tasks.types';
 import type {
   EquipmentEventType,
   EquipmentStatus,
@@ -184,6 +185,23 @@ export interface DemoEquipmentRecord {
   events: DemoEquipmentEventRecord[];
 }
 
+export interface DemoTaskRecord {
+  id: string;
+  title: string;
+  description: string | null;
+  dueDate: string; // YYYY-MM-DD
+  priority: RequestPriority;
+  status: TaskStatus;
+  isShared: boolean;
+  clientId: string | null;
+  createdById: string;
+  completedById: string | null;
+  completedAt: string | null;
+  assigneeIds: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface DemoDatabase {
   users: DemoUserRecord[];
   clients: DemoClientRecord[];
@@ -193,6 +211,7 @@ export interface DemoDatabase {
   temporaryTechnicians: DemoTemporaryTechnicianRecord[];
   reports: DemoServiceReportRecord[];
   externalActs: DemoExternalActRecord[];
+  tasks: DemoTaskRecord[];
   equipment: DemoEquipmentRecord[];
   nextReportSeq: number;
   nextExternalActSeq: number;
@@ -238,6 +257,66 @@ function weekDayIso(dayIndexFromMonday: number, hour: number, minute = 0): strin
   base.setDate(base.getDate() + diff + dayIndexFromMonday);
   base.setHours(hour, minute, 0, 0);
   return base.toISOString();
+}
+
+function dayKeyOffset(offsetDays: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function createSeedTasks(nowIso: string): DemoTaskRecord[] {
+  return [
+    {
+      id: 'task-demo-01',
+      title: 'Entregar informe fotográfico Rack Piso 3',
+      description: 'Subir evidencias y confirmar recibido con el líder operativo.',
+      dueDate: dayKeyOffset(-2),
+      priority: 'ALTA',
+      status: 'PENDIENTE',
+      isShared: false,
+      clientId: 'cli-clinica-03',
+      createdById: 'usr-lider-01',
+      completedById: null,
+      completedAt: null,
+      assigneeIds: ['usr-tec-01'],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    {
+      id: 'task-demo-02',
+      title: 'Alistar patch cords y etiquetas para visita semanal',
+      description: 'Tarea compartida de alistamiento en bodega antes de salida a campo.',
+      dueDate: dayKeyOffset(0),
+      priority: 'MEDIA',
+      status: 'PENDIENTE',
+      isShared: true,
+      clientId: null,
+      createdById: 'usr-lider-01',
+      completedById: null,
+      completedAt: null,
+      assigneeIds: ['usr-lider-01', 'usr-tec-01', 'usr-tec-02'],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    {
+      id: 'task-demo-03',
+      title: 'Revisar inventario de herramientas prestadas',
+      description: 'Validar devolución de certificador Fluke y ponchadora.',
+      dueDate: dayKeyOffset(1),
+      priority: 'BAJA',
+      status: 'PENDIENTE',
+      isShared: false,
+      clientId: null,
+      createdById: 'usr-lider-01',
+      completedById: null,
+      completedAt: null,
+      assigneeIds: ['usr-lider-01'],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+  ];
 }
 
 function createSeedTempTechnicians(nowIso: string): DemoTemporaryTechnicianRecord[] {
@@ -1119,6 +1198,7 @@ export function createInitialDemoDatabase(): DemoDatabase {
     temporaryTechnicians: createSeedTempTechnicians(nowIso),
     reports,
     externalActs: createSeedExternalActs(nowIso),
+    tasks: createSeedTasks(nowIso),
     equipment: createSeedEquipment(nowIso),
     nextReportSeq: 2,
     nextExternalActSeq: 3,
@@ -1185,6 +1265,11 @@ export function loadDemoDb(): DemoDatabase {
     if (!Array.isArray(parsed.externalActs)) {
       parsed.externalActs = createSeedExternalActs(new Date().toISOString());
       parsed.nextExternalActSeq = 3;
+      dirty = true;
+    }
+
+    if (!Array.isArray(parsed.tasks)) {
+      parsed.tasks = createSeedTasks(new Date().toISOString());
       dirty = true;
     }
 

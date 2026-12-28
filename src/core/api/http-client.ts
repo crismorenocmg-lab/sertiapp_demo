@@ -11,6 +11,7 @@ import {
   type DemoServiceCatalogRecord,
   type DemoServiceReportRecord,
   type DemoServiceRequestRecord,
+  type DemoTaskRecord,
   type DemoTemporaryTechnicianRecord,
   type DemoUserRecord,
 } from './mock-db';
@@ -41,6 +42,13 @@ import type {
   ExternalActItem,
   ServiceReportItem,
 } from '../../modules/service-reports/service-reports.types';
+import type {
+  TaskCounts,
+  TaskItem,
+  TaskKind,
+  TaskStatus,
+  TaskUserBrief,
+} from '../../modules/tasks/tasks.types';
 
 export class ApiError extends Error {
   constructor(
@@ -280,6 +288,80 @@ function toDemoOverlapCandidate(
 
 function isOpsLeaderRole(role: UserRole): boolean {
   return role === 'ADMIN' || role === 'LIDER_OPERATIVO';
+}
+
+function toDemoDateKey(input: Date | string): string {
+  if (typeof input === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.trim())) {
+    return input.trim();
+  }
+  const d = input instanceof Date ? input : new Date(input);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function diffDemoCalendarDays(laterKey: string, earlierKey: string): number {
+  const [ly, lm, ld] = laterKey.split('-').map(Number);
+  const [ey, em, ed] = earlierKey.split('-').map(Number);
+  return Math.round(
+    (Date.UTC(ly, (lm || 1) - 1, ld || 1) - Date.UTC(ey, (em || 1) - 1, ed || 1)) /
+      (24 * 60 * 60 * 1000),
+  );
+}
+
+function toTaskUserBrief(u: DemoUserRecord): TaskUserBrief {
+  return { id: u.id, fullName: u.fullName, email: u.email, role: u.role };
+}
+
+function hydrateDemoTask(db: DemoDatabase, task: DemoTaskRecord): TaskItem {
+  const todayKey = toDemoDateKey(new Date());
+  const originalDueDateKey = toDemoDateKey(task.dueDate);
+  const isOpen = task.status === 'PENDIENTE' || task.status === 'EN_PROGRESO';
+  const isOverdue = isOpen && originalDueDateKey < todayKey;
+  const delayDays = isOverdue ? Math.max(1, diffDemoCalendarDays(todayKey, originalDueDateKey)) : 0;
+  const effectiveDateKey = isOverdue ? todayKey : originalDueDateKey;
+
+  const assignees = task.assigneeIds
+    .map((id) => db.users.find((u) => u.id === id))
+    .filter((u): u is DemoUserRecord => Boolean(u))
+    .map(toTaskUserBrief);
+
+  const createdBy = db.users.find((u) => u.id === task.createdById) || db.users[0];
+  const completedBy = task.completedById
+    ? db.users.find((u) => u.id === task.completedById) || null
+    : null;
+  const client = task.clientId ? db.clients.find((c) => c.id === task.clientId) || null : null;
+
+  const kind: TaskKind =
+    task.isShared || assignees.length > 1
+      ? 'COMPARTIDA'
+      : assignees.length === 1 && assignees[0].id === task.createdById
+        ? 'PERSONAL'
+        : 'ASIGNADA';
+
+  return {
+    id: task.id,
+    title: task.title,
+    description: task.description,
+    dueDate: task.dueDate,
+    originalDueDateKey,
+    effectiveDateKey,
+    isOverdue,
+    delayDays,
+    priority: task.priority,
+    status: task.status,
+    isShared: task.isShared || assignees.length > 1,
+    kind,
+    clientId: task.clientId,
+    client: client ? { id: client.id, name: client.name } : null,
+    createdById: task.createdById,
+    createdBy: toTaskUserBrief(createdBy),
+    completedById: task.completedById,
+    completedBy: completedBy ? toTaskUserBrief(completedBy) : null,
+    completedAt: task.completedAt,
+    assignees,
+    createdAt: task.createdAt,
+    updatedAt: task.updatedAt,
+  };
 }
 
 function hydrateReport(db: DemoDatabase, rep: DemoServiceReportRecord): ServiceReportItem {
@@ -1335,6 +1417,176 @@ export async function apiRequest<T>(
     const rep = db.reports.find((r) => r.id === reportMatch[1]);
     if (!rep) throw new ApiError(404, 'NOT_FOUND', 'Acta no encontrada.');
     return { report: hydrateReport(db, rep) } as unknown as T;
+  }
+
+  // -------------------------------------------------------------------------
+  // 6.5. TASKS / TAREAS PENDIENTES (/tasks/*)
+  // -------------------------------------------------------------------------
+  if (pathname === '/tasks/status' && method === 'GET') {
+    return { module: 'tasks', status: 'active' } as unknown as T;
+  }
+
+  if (pathname === '/tasks/assignees' && method === 'GET') {
+    if (currentUser.role === 'CLIENTE') {
+      throw new ApiError(403, 'FORBIDDEN', 'Solo personal interno.');
+    }
+    const assignees = db.users
+      .filter((u) => u.isActive && u.role !== 'CLIENTE')
+      .map(toTaskUserBrief)
+      .sort((a, b) => a.fullName.localeCompare(b.fullName, 'es'));
+    return { assignees } as unknown as T;
+  }
+
+  if (pathname === '/tasks' && method === 'GET') {
+    if (currentUser.role === 'CLIENTE') {
+      throw new ApiError(403, 'FORBIDDEN', 'Solo personal interno.');
+    }
+    const isLeader = isOpsLeaderRole(currentUser.role);
+    const statusFilter = query.get('status') as TaskStatus | null;
+    const priorityFilter = query.get('priority') as RequestPriority | null;
+    const assigneeId = query.get('assigneeId');
+    const onlyMine = query.get('onlyMine') === 'true';
+    const onlyOverdue = query.get('onlyOverdue') === 'true';
+    const sharedOnly = query.get('sharedOnly') === 'true';
+    const search = (query.get('search') || '').trim().toLowerCase();
+
+    const scoped = db.tasks
+      .filter((t) => {
+        if (!isLeader) {
+          if (t.createdById !== currentUser.id && !t.assigneeIds.includes(currentUser.id)) {
+            return false;
+          }
+        } else if (onlyMine) {
+          if (!t.assigneeIds.includes(currentUser.id)) return false;
+        } else if (assigneeId) {
+          if (!t.assigneeIds.includes(assigneeId)) return false;
+        }
+        if (statusFilter && t.status !== statusFilter) return false;
+        if (priorityFilter && t.priority !== priorityFilter) return false;
+        if (search) {
+          const client = t.clientId ? db.clients.find((c) => c.id === t.clientId) : null;
+          const hay = `${t.title} ${t.description || ''} ${client?.name || ''}`.toLowerCase();
+          if (!hay.includes(search)) return false;
+        }
+        return true;
+      })
+      .map((t) => hydrateDemoTask(db, t));
+
+    const todayKey = toDemoDateKey(new Date());
+    const counts: TaskCounts = {
+      total: scoped.length,
+      pending: scoped.filter((t) => t.status === 'PENDIENTE' || t.status === 'EN_PROGRESO').length,
+      overdue: scoped.filter(
+        (t) => (t.status === 'PENDIENTE' || t.status === 'EN_PROGRESO') && t.isOverdue,
+      ).length,
+      today: scoped.filter(
+        (t) =>
+          (t.status === 'PENDIENTE' || t.status === 'EN_PROGRESO') &&
+          t.effectiveDateKey === todayKey,
+      ).length,
+      shared: scoped.filter((t) => t.isShared || t.assignees.length > 1).length,
+      completed: scoped.filter((t) => t.status === 'COMPLETADA').length,
+    };
+
+    let filtered = scoped;
+    if (onlyOverdue) filtered = filtered.filter((t) => t.isOverdue);
+    if (sharedOnly) filtered = filtered.filter((t) => t.isShared || t.assignees.length > 1);
+
+    filtered.sort((a, b) => {
+      if (a.effectiveDateKey !== b.effectiveDateKey) {
+        return a.effectiveDateKey.localeCompare(b.effectiveDateKey);
+      }
+      if (a.isOverdue !== b.isOverdue) return a.isOverdue ? -1 : 1;
+      return b.delayDays - a.delayDays;
+    });
+
+    return { tasks: filtered, counts } as unknown as T;
+  }
+
+  if (pathname === '/tasks' && method === 'POST') {
+    if (currentUser.role === 'CLIENTE') {
+      throw new ApiError(403, 'FORBIDDEN', 'Solo personal interno.');
+    }
+    const isLeader = isOpsLeaderRole(currentUser.role);
+    const rawIds = Array.isArray(body.assigneeIds)
+      ? body.assigneeIds.map((id) => String(id)).filter(Boolean)
+      : [currentUser.id];
+    const assigneeIds = Array.from(new Set(rawIds.length > 0 ? rawIds : [currentUser.id]));
+    if (!isLeader && !assigneeIds.includes(currentUser.id)) {
+      throw new ApiError(
+        403,
+        'FORBIDDEN_ASSIGNMENT',
+        'Solo el Líder Operativo puede asignar tareas a otros sin incluirse.',
+      );
+    }
+
+    const newTask: DemoTaskRecord = {
+      id: makeId('task'),
+      title: String(body.title || '').trim(),
+      description: body.description ? String(body.description).trim() : null,
+      dueDate: toDemoDateKey(String(body.dueDate || nowIso)),
+      priority: (body.priority as RequestPriority) || 'MEDIA',
+      status: 'PENDIENTE',
+      isShared: Boolean(body.isShared) || assigneeIds.length > 1,
+      clientId: body.clientId ? String(body.clientId) : null,
+      createdById: currentUser.id,
+      completedById: null,
+      completedAt: null,
+      assigneeIds,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    db.tasks.unshift(newTask);
+    saveDemoDb(db);
+    return { task: hydrateDemoTask(db, newTask) } as unknown as T;
+  }
+
+  const taskIdMatch = pathname.match(/^\/tasks\/([^/]+)$/);
+  if (taskIdMatch) {
+    if (currentUser.role === 'CLIENTE') {
+      throw new ApiError(403, 'FORBIDDEN', 'Solo personal interno.');
+    }
+    const idx = db.tasks.findIndex((t) => t.id === taskIdMatch[1]);
+    if (idx === -1) throw new ApiError(404, 'TASK_NOT_FOUND', 'Tarea no encontrada.');
+    const target = db.tasks[idx];
+
+    if (method === 'PATCH') {
+      if (body.title !== undefined) target.title = String(body.title).trim();
+      if (body.description !== undefined) {
+        target.description = body.description ? String(body.description).trim() : null;
+      }
+      if (body.dueDate !== undefined) target.dueDate = toDemoDateKey(String(body.dueDate));
+      if (body.priority !== undefined) target.priority = body.priority as RequestPriority;
+      if (body.clientId !== undefined) {
+        target.clientId = body.clientId ? String(body.clientId) : null;
+      }
+      if (Array.isArray(body.assigneeIds) && body.assigneeIds.length > 0) {
+        target.assigneeIds = Array.from(new Set(body.assigneeIds.map((id) => String(id))));
+        target.isShared = Boolean(body.isShared) || target.assigneeIds.length > 1;
+      } else if (body.isShared !== undefined) {
+        target.isShared = Boolean(body.isShared) || target.assigneeIds.length > 1;
+      }
+      if (body.status !== undefined) {
+        target.status = body.status as TaskStatus;
+        if (target.status === 'COMPLETADA') {
+          target.completedById = currentUser.id;
+          target.completedAt = nowIso;
+        } else {
+          target.completedById = null;
+          target.completedAt = null;
+        }
+      }
+      target.updatedAt = nowIso;
+      saveDemoDb(db);
+      return { task: hydrateDemoTask(db, target) } as unknown as T;
+    }
+
+    if (method === 'DELETE') {
+      db.tasks.splice(idx, 1);
+      saveDemoDb(db);
+      return undefined as unknown as T;
+    }
   }
 
   // -------------------------------------------------------------------------
